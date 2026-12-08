@@ -21,6 +21,18 @@ Set `VITE_API_BASE_URL` in the frontend hosting provider to the deployed FastAPI
 
 This value is public browser configuration; never put API keys, database credentials, JWT signing keys, or other backend secrets in a `VITE_` variable.
 
+### Render Web Service
+
+Configure the frontend service with:
+
+- **Build command:** `npm install && npm run build`
+- **Start command:** `npm start`
+- **Environment variable:** `VITE_API_BASE_URL=https://property-research-agent.onrender.com`
+
+The start script serves the production build on `0.0.0.0` and uses Render's `PORT`. Set the environment variable before the build because Vite embeds it in the browser bundle. Do not use `npm run dev` as the deployed start command.
+
+On the backend service, set `CORS_ORIGINS` to the frontend's deployed origin (for example, `https://your-frontend.onrender.com`). This is the frontend URL, not the backend API URL.
+
 ## Backend integration
 
 The app uses the authenticated `/api/v1/auth/*`, `/api/v1/research/sessions/*`, and `/api/v1/preferences/me` routes described in `API_GUIDE.md`. It sends bearer tokens for protected requests and clears the locally stored token on sign-out or an expired-token response. Browser storage is used for the access token; the backend currently has no refresh-token endpoint.
