@@ -454,11 +454,13 @@ The backend reads `CORS_ORIGINS` as a comma-separated list of exact frontend
 origins (scheme and host, no path), for example:
 
 ```text
-CORS_ORIGINS=https://<your-frontend-domain>,http://localhost:3000
+CORS_ORIGINS=https://<your-frontend-domain>,http://localhost:5173,http://localhost:4173
 ```
 
-Add your friend's deployed frontend origin and any local development origins to
-the Render backend's environment variables. CORS is not an API URL setting:
+Add your deployed frontend origin and local frontend origins to the Render
+backend's environment variables. For Vite, the development server normally uses
+`http://localhost:5173`; the production preview server uses
+`http://localhost:4173`. CORS is not an API URL setting:
 the frontend calls the Render backend URL, while the backend allowlists the
 frontend's origin. The backend also requires `GROQ_API_KEY`, `TAVILY_API_KEY`,
 `LLM_MODEL`, `DATABASE_URL`, and a `JWT_SECRET_KEY` of at least 32 bytes to

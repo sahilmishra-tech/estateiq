@@ -24,7 +24,10 @@ export async function apiRequest(path, { token, ...options } = {}) {
     if (error.name === "AbortError") {
       throw error;
     }
-    throw new Error(`Could not connect to the API at ${API_BASE_URL}. Check the backend URL and CORS settings.`);
+    throw new Error(
+      `Could not connect to the API at ${API_BASE_URL} from ${window.location.origin}. ` +
+      "Check the backend URL and ensure the backend CORS_ORIGINS includes this frontend origin.",
+    );
   }
 
   const rawBody = await response.text();
