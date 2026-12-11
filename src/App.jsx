@@ -61,6 +61,25 @@ function statusLabel(status = "created") {
   return String(status).replace(/_/g, " ");
 }
 
+function isSessionReadyForResearch(session) {
+  const status = String(session?.status || "").toLowerCase().replace(/[\s-]+/g, "_");
+  return ["created", "ready_for_research"].includes(status);
+}
+
+function hasResearchResult(research) {
+  if (!research) return false;
+  if (research.report != null || research.locality_rankings?.length) return true;
+  const status = String(research.status || "").toLowerCase().replace(/[\s-]+/g, "_");
+  return [
+    "needs_clarification",
+    "no_localities_found",
+    "completed",
+    "completed_with_warnings",
+    "failed",
+    "error",
+  ].includes(status);
+}
+
 function emptyPreferenceForm() {
   return {
     budget_inr: "",
@@ -139,6 +158,30 @@ function buildResearchPrompt(form) {
   ].join(" ");
 }
 
+function buildSavedPreferencesPrompt(preferences) {
+  const cities = (preferences.preferred_cities || []).filter(Boolean).join(", ");
+  if (!cities || !preferences.property_type || !preferences.budget_inr || !preferences.investment_horizon_years || !preferences.risk_tolerance) {
+    throw new Error("This saved brief is missing required investment preferences. Update your preferences before starting research.");
+  }
+
+  const propertyType = prettyLabel(preferences.property_type).toLowerCase();
+  const localities = (preferences.preferred_localities || []).filter(Boolean);
+  const localityInstructions = localities.length
+    ? `Focus on the preferred locality${localities.length > 1 ? "ies" : ""}: ${localities.join(", ")}. Do not silently substitute another locality.`
+    : "No locality is preferred. Suggest suitable localities within the requested city; do not reuse any earlier locality preference.";
+
+  return [
+    `Research an investment in ${propertyType} in ${cities}.`,
+    `The maximum budget is ${formatCurrency(Number(preferences.budget_inr))}.`,
+    `The investment horizon is ${preferences.investment_horizon_years} years.`,
+    localityInstructions,
+    `Keep every recommendation strictly within ${cities}.`,
+    `Risk tolerance is ${preferences.risk_tolerance}.`,
+    "Show locality and city, relevant property-price evidence with its date/context when available, and direct source links.",
+    "Do not invent prices, sources, or facts. Identify missing or unclear information rather than assuming it.",
+  ].join(" ");
+}
+
 function markdownValue(value) {
   if (value == null) return "Not provided";
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return String(value);
@@ -207,6 +250,7 @@ function App() {
   const [sessions, setSessions] = useState([]);
   const [activeSession, setActiveSession] = useState(null);
   const [research, setResearch] = useState(null);
+  const [pendingResearchThreadId, setPendingResearchThreadId] = useState(null);
   const [page, setPage] = useState("overview");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [loadingApp, setLoadingApp] = useState(Boolean(token));
@@ -230,6 +274,7 @@ function App() {
     setSessions([]);
     setActiveSession(null);
     setResearch(null);
+    setPendingResearchThreadId(null);
     setPage("overview");
     setError(logoutFailed ? "Signed out locally, but the API logout request could not be completed." : "");
     setNotice("");
@@ -278,6 +323,55 @@ function App() {
     };
   }, [token, signOut]);
 
+  useEffect(() => {
+    if (!token || !pendingResearchThreadId) return undefined;
+    let cancelled = false;
+    let timerId;
+    let attempts = 0;
+    const pollSession = async () => {
+      if (cancelled) return;
+      attempts += 1;
+      try {
+        const detail = await apiRequest(
+          `/api/v1/research/sessions/${encodeURIComponent(pendingResearchThreadId)}`,
+          { token },
+        );
+        if (cancelled) return;
+        if (activeSession?.thread_id === pendingResearchThreadId) {
+          setActiveSession(detail);
+          setResearch(detail.research || null);
+        }
+        if (hasResearchResult(detail.research)) {
+          setPendingResearchThreadId(null);
+          await loadSessions(token);
+          return;
+        }
+      } catch (requestError) {
+        if (requestError.status === 401) {
+          setPendingResearchThreadId(null);
+          signOut(false);
+          setError("Your session expired. Please sign in again.");
+          return;
+        }
+      }
+
+      if (attempts >= 180) {
+        setPendingResearchThreadId(null);
+        if (activeSession?.thread_id === pendingResearchThreadId) {
+          setError("Research is taking longer than expected. Refresh this brief to check whether the results are ready.");
+        }
+        return;
+      }
+      timerId = window.setTimeout(pollSession, 5000);
+    };
+
+    timerId = window.setTimeout(pollSession, 5000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timerId);
+    };
+  }, [activeSession?.thread_id, loadSessions, pendingResearchThreadId, signOut, token]);
+
   const toggleTheme = () => setTheme((current) => current === "light" ? "dark" : "light");
   const clearAlerts = () => {
     setError("");
@@ -302,6 +396,12 @@ function App() {
       const detail = await apiRequest(`/api/v1/research/sessions/${encodeURIComponent(session.thread_id)}`, { token });
       setActiveSession(detail);
       setResearch(detail.research || null);
+      if (hasResearchResult(detail.research)) setPendingResearchThreadId(null);
+      else if (!isSessionReadyForResearch({ status: detail.research?.status || detail.status })) {
+        setPendingResearchThreadId(detail.thread_id);
+      } else {
+        setPendingResearchThreadId(null);
+      }
     } catch (requestError) {
       setActiveSession(session);
       setResearch(null);
@@ -315,6 +415,7 @@ function App() {
     clearAlerts();
     setBusy("research");
     setResearch(null);
+    setPendingResearchThreadId(null);
     const query = buildResearchPrompt(form);
     const researchTitle = title.trim() || `${prettyLabel(form.property_type)} in ${form.preferred_cities.trim()}`;
     try {
@@ -333,6 +434,7 @@ function App() {
           token,
         );
         setResearch(result);
+        if (!hasResearchResult(result)) setPendingResearchThreadId(created.thread_id);
         setNotice(result.status === "needs_clarification" ? "A quick follow-up will help us sharpen this research." : "Your research is ready.");
       } catch (requestError) {
         if (requestError.name === "AbortError" || requestError instanceof ApiConnectionError) {
@@ -340,15 +442,19 @@ function App() {
             const current = await apiRequest(`/api/v1/research/sessions/${encodeURIComponent(created.thread_id)}`, { token });
             setActiveSession(current);
             setResearch(current.research || null);
-            if (current.research) {
+            if (hasResearchResult(current.research)) {
               setNotice("Research completed while you were waiting.");
-            } else if (requestError instanceof ApiConnectionError) {
-              setError("The connection dropped before the research result arrived. Your brief is saved and may still be processing. Reopen this session shortly to check its status before starting another brief.");
             } else {
-              setNotice("Research is still processing. Reopen this session shortly to check its progress.");
+              setPendingResearchThreadId(created.thread_id);
+              if (requestError instanceof ApiConnectionError) {
+                setError("The connection dropped before the research result arrived. Your brief is saved and may still be processing. Its status will refresh automatically.");
+              } else {
+                setNotice("Research is still processing. Its status will refresh automatically.");
+              }
             }
           } catch (statusError) {
             if (requestError instanceof ApiConnectionError) {
+              setPendingResearchThreadId(created.thread_id);
               setError(`${requestError.message} We couldn't verify whether this research completed. Your brief is saved in history; check it before retrying.`);
             } else {
               throw statusError;
@@ -367,6 +473,48 @@ function App() {
     }
   };
 
+  const handleStartResearch = async (session) => {
+    if (!session?.thread_id || busy) return;
+    clearAlerts();
+    setBusy("research");
+    try {
+      const saved = await apiRequest("/api/v1/preferences/me", { token });
+      const query = buildSavedPreferencesPrompt(saved.preferences || {});
+      const result = await runResearchRequest(
+        `/api/v1/research/sessions/${encodeURIComponent(session.thread_id)}/generate`,
+        { query },
+        token,
+      );
+      setResearch(result);
+      setPendingResearchThreadId(hasResearchResult(result) ? null : session.thread_id);
+      setNotice(result.status === "needs_clarification" ? "A quick follow-up will help us sharpen this research." : "Your research is ready.");
+      await loadSessions(token);
+    } catch (requestError) {
+      if (requestError.name === "AbortError" || requestError instanceof ApiConnectionError || requestError.status === 409) {
+        try {
+          const current = await apiRequest(`/api/v1/research/sessions/${encodeURIComponent(session.thread_id)}`, { token });
+          setActiveSession(current);
+          setResearch(current.research || null);
+          if (hasResearchResult(current.research)) {
+            setNotice("Research results are ready.");
+          } else {
+            setPendingResearchThreadId(session.thread_id);
+            setNotice("Research is processing. Its status will refresh automatically.");
+          }
+          await loadSessions(token);
+        } catch (statusError) {
+          setPendingResearchThreadId(session.thread_id);
+          setError(statusError.message);
+        }
+      } else {
+        if (requestError.status === 401) signOut(false);
+        setError(requestError.message);
+      }
+    } finally {
+      setBusy("");
+    }
+  };
+
   const handleResume = async (answer) => {
     if (!activeSession?.thread_id) return;
     clearAlerts();
@@ -378,6 +526,7 @@ function App() {
         token,
       );
       setResearch(result);
+      setPendingResearchThreadId(hasResearchResult(result) ? null : activeSession.thread_id);
       setNotice(result.status === "needs_clarification" ? "One more detail will help complete your brief." : "Your updated research is ready.");
       await loadSessions(token);
     } catch (requestError) {
@@ -385,7 +534,13 @@ function App() {
         try {
           const detail = await apiRequest(`/api/v1/research/sessions/${encodeURIComponent(activeSession.thread_id)}`, { token });
           setResearch(detail.research || null);
-          setNotice(detail.research ? "Research completed while you were waiting." : "Research is still processing. Reopen this session shortly to check its progress.");
+          if (hasResearchResult(detail.research)) {
+            setPendingResearchThreadId(null);
+            setNotice("Research completed while you were waiting.");
+          } else {
+            setPendingResearchThreadId(activeSession.thread_id);
+            setNotice("Research is still processing. Its status will refresh automatically.");
+          }
         } catch (detailError) {
           setError(detailError.message);
         }
@@ -512,11 +667,13 @@ function App() {
               session={activeSession}
               research={research}
               loading={busy === "session"}
+              pending={pendingResearchThreadId === activeSession.thread_id || (busy === "research" && !research)}
               busy={busy}
               onResume={handleResume}
+              onStartResearch={() => handleStartResearch(activeSession)}
+              onRefresh={() => openSession(activeSession)}
               onDelete={() => handleDelete(activeSession)}
               onBack={() => { setActiveSession(null); setResearch(null); }}
-              onNew={() => { setActiveSession(null); setResearch(null); document.getElementById("research-composer")?.scrollIntoView({ behavior: "smooth" }); }}
             />
           ) : (
             <Dashboard
@@ -813,21 +970,34 @@ function ResearchComposer({ onSubmit, busy }) {
   );
 }
 
-function SessionPage({ session, research, loading, busy, onResume, onDelete, onBack, onNew }) {
-  const hasResearch = Boolean(research);
+function SessionPage({ session, research, loading, pending, busy, onResume, onStartResearch, onRefresh, onDelete, onBack }) {
+  const hasResult = hasResearchResult(research);
+  const hasExportableResearch = Boolean(research?.report || research?.locality_rankings?.length);
+  const readyToStart = !hasResult && isSessionReadyForResearch({ status: research?.status || session.status }) && !pending;
   return (
     <section className="session-detail-page">
       <div className="detail-back-row"><button className="back-button" onClick={onBack}><ArrowLeft size={15} /> All research</button><button className="detail-delete" onClick={onDelete}><X size={15} /> Delete brief</button></div>
-      <div className="detail-heading"><div><span className="section-eyebrow">RESEARCH BRIEF · {session.thread_id?.slice(0, 8).toUpperCase()}</span><h1>{session.title || "Untitled research"}</h1><p>Created {formatDate(session.created_at)} <span className="dot-separator">·</span> Updated {formatDate(session.updated_at)}</p></div><div className="detail-heading-actions"><span className={`status-pill status-${String(research?.status || session.status || "created").toLowerCase().replace(/[^a-z_]/g, "")}`}><span />{statusLabel(research?.status || session.status)}</span>{hasResearch && <div className="export-actions"><button type="button" className="secondary-button" onClick={() => downloadMarkdown(session, research)}><Download size={15} /> Markdown</button><button type="button" className="secondary-button" title="Opens the print dialog; choose Save as PDF." onClick={() => window.print()}><Download size={15} /> Save as PDF</button></div>}</div></div>
-      {loading ? <div className="detail-loading"><LoaderCircle className="spin" size={22} /><span>Retrieving your saved research…</span></div> : !hasResearch ? (
-        <div className="not-started-card"><div className="empty-icon"><Clock3 size={22} /></div><div><h2>This brief is ready when you are.</h2><p>No research result has been saved yet. Start a new brief to explore another investment question.</p></div><button className="primary-button" onClick={onNew}>Start a new brief <ArrowRight size={15} /></button></div>
+      <div className="detail-heading"><div><span className="section-eyebrow">RESEARCH BRIEF · {session.thread_id?.slice(0, 8).toUpperCase()}</span><h1>{session.title || "Untitled research"}</h1><p>Created {formatDate(session.created_at)} <span className="dot-separator">·</span> Updated {formatDate(session.updated_at)}</p></div><div className="detail-heading-actions"><span className={`status-pill status-${String(research?.status || session.status || "created").toLowerCase().replace(/[^a-z_]/g, "")}`}><span />{statusLabel(research?.status || session.status)}</span>{hasExportableResearch && <div className="export-actions"><button type="button" className="secondary-button" onClick={() => downloadMarkdown(session, research)}><Download size={15} /> Markdown</button><button type="button" className="secondary-button" title="Opens the print dialog; choose Save as PDF." onClick={() => window.print()}><Download size={15} /> Save as PDF</button></div>}</div></div>
+      {!loading && research?.preferences && <PreferenceSummary preferences={research.preferences} />}
+      {loading ? <div className="detail-loading"><LoaderCircle className="spin" size={22} /><span>Retrieving your saved research…</span></div> : !hasResult ? (
+        <div className="not-started-card">
+          <div className="empty-icon">{pending ? <LoaderCircle className="spin" size={22} /> : <Clock3 size={22} />}</div>
+          <div>
+            <h2>{readyToStart ? "Your brief is ready for research." : "Research is still coming together."}</h2>
+            <p>{readyToStart
+              ? "Start the research run using the investment preferences saved with this brief."
+              : "We’re checking this saved brief for findings. Refresh its status if the results don’t appear."}</p>
+          </div>
+          {readyToStart
+            ? <button className="primary-button" onClick={onStartResearch} disabled={Boolean(busy)}>Start research <ArrowRight size={15} /></button>
+            : <button className="secondary-button" onClick={onRefresh} disabled={Boolean(busy)}><ArrowRight size={15} /> Refresh status</button>}
+        </div>
       ) : (
         <>
           {research.status === "needs_clarification" && <ClarificationCard research={research} onSubmit={onResume} busy={busy === "resume"} />}
           {research.status === "no_localities_found" && <div className="inline-notice"><CircleHelp size={17} /><span>{research.message || "We couldn't identify a locality from this brief. Try adding a city or neighborhood."}</span></div>}
           {research.message && research.status !== "needs_clarification" && research.status !== "no_localities_found" && <div className="inline-notice"><Sparkles size={17} /><span>{research.message}</span></div>}
           {research.errors?.length > 0 && <div className="warning-card"><CircleHelp size={17} /><div><strong>A note on this research</strong>{research.errors.map((item, index) => <p key={index}>{typeof item === "string" ? item : item.message || JSON.stringify(item)}</p>)}</div></div>}
-          {research.preferences && <PreferenceSummary preferences={research.preferences} />}
           {research.report ? <ReportView report={research.report} rankings={research.locality_rankings} /> : research.locality_rankings?.length > 0 ? <RankingSection rankings={research.locality_rankings} /> : research.status !== "needs_clarification" && research.status !== "no_localities_found" && <div className="not-started-card"><div className="empty-icon"><FileText size={22} /></div><div><h2>Research is still coming together.</h2><p>Check back in a moment to see the saved findings for this brief.</p></div></div>}
         </>
       )}
@@ -922,7 +1092,7 @@ const reportGroups = [
 function ReportView({ report, rankings }) {
   const locality = report.locality || report.city || "Your research";
   const summary = [report.executive_summary, report.summary, report.overview].find((value) => typeof value === "string" && value.trim());
-  const consumed = new Set(["locality", "city", "disclaimer", "sources", "locality_rankings"]);
+  const consumed = new Set(["locality", "city", "disclaimer", "sources", "locality_rankings", "investor_brief"]);
   if (typeof report.executive_summary === "string") consumed.add("executive_summary");
   if (typeof report.summary === "string") consumed.add("summary");
   if (typeof report.overview === "string") consumed.add("overview");
@@ -947,6 +1117,10 @@ function ReportView({ report, rankings }) {
         {summary && <p className="executive-summary">{summary}</p>}
       </div>
       {reportRankings?.length > 0 && <RankingSection rankings={reportRankings} />}
+      {report.investor_brief != null && <section className="investor-brief">
+        <div className="report-group-heading"><span className="section-eyebrow">YOUR INVESTMENT DECISION</span><h3>Investor brief</h3></div>
+        <ReportValue value={report.investor_brief} />
+      </section>}
       <div className="report-groups">
         {orderedGroups.map((group) => <section className="report-group" key={group.title}>
           <div className="report-group-heading"><span className="section-eyebrow">{group.eyebrow}</span><h3>{group.title}</h3></div>

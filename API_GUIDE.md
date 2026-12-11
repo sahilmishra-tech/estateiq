@@ -366,7 +366,7 @@ shown by the API model.
 
 The report is structured JSON and may contain `locality`, `city`,
 `executive_summary`, `findings`, `risks`, `recommendations`, `sources`,
-`locality_rankings`, `budget_compatibility`, `evidence_quality`, and
+`locality_rankings`, `investor_brief`, `budget_compatibility`, `evidence_quality`, and
 `due_diligence_checklist`, as well as `quick_summary`, `locality_overview`,
 `budget_assessments`, `infrastructure_projects`, `advantages`,
 `disadvantages`, and `investment_potential`. Claims in these narrative
@@ -380,6 +380,9 @@ The report remains a JSON API response. The Streamlit report page separately
 offers a PDF download; there is no PDF API endpoint. Some report fields include
 their own status/verdict values; use the OpenAPI schema for the complete
 field-level contract.
+
+The React frontend displays `report.investor_brief` as a dedicated section and
+includes it in its Markdown and print-to-PDF exports.
 
 ### `DELETE /api/v1/research/sessions/{thread_id}`
 

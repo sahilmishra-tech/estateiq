@@ -294,6 +294,8 @@ a { color: inherit; }
 .ranking-bottom strong { color: var(--green); font: 700 11px "Manrope", sans-serif; }
 
 .report-view { margin-top: 22px; }
+.investor-brief { margin-top: 22px; padding: 18px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); }
+.investor-brief .report-group-heading h3 { margin: 4px 0 0; font: 700 20px "Manrope", sans-serif; letter-spacing: -.5px; }
 .report-cover { overflow: hidden; padding: 18px 20px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); }
 .report-cover-top { display: flex; justify-content: space-between; color: var(--muted); font-size: 8px; font-weight: 700; letter-spacing: .8px; }
 .report-cover-top span:first-child { display: flex; align-items: center; gap: 6px; color: var(--green); }
@@ -583,7 +585,7 @@ a { color: inherit; }
   .report-cover-body h2 { font-size: 22pt !important; }
   .report-seal { border-color: #aeb8af !important; }
   .report-sections { grid-template-columns: 1fr !important; gap: 0 !important; margin-top: 0 !important; }
-  .report-cover, .report-section, .report-value-list > .report-value-card, .report-value-field dd > .report-value-list > .report-value-card, .report-sources, .ranking-card, .preference-chip, .clarification-card, .disclaimer { border-color: #d7ddd7 !important; color: #202820 !important; background: #fff !important; box-shadow: none !important; }
+  .report-cover, .investor-brief, .report-section, .report-value-list > .report-value-card, .report-value-field dd > .report-value-list > .report-value-card, .report-sources, .ranking-card, .preference-chip, .clarification-card, .disclaimer { border-color: #d7ddd7 !important; color: #202820 !important; background: #fff !important; box-shadow: none !important; }
   .report-group { break-inside: auto; }
   .report-group-heading { break-after: avoid-page; }
   .report-section { margin: 0 !important; padding: 5mm 0 !important; border: 0 !important; border-bottom: 1px solid #d7ddd7 !important; border-radius: 0 !important; break-inside: auto; }
