@@ -70,7 +70,9 @@ export async function runResearchRequest(path, body, token) {
     });
   } catch (error) {
     if (error.name === "AbortError") {
-      error.message = "This research is taking longer than expected.";
+      const timeoutError = new Error("This research is taking longer than expected.");
+      timeoutError.name = "AbortError";
+      throw timeoutError;
     }
     throw error;
   } finally {
