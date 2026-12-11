@@ -14,6 +14,7 @@ import {
   CircleHelp,
   Clock3,
   Compass,
+  Download,
   FileText,
   House,
   LoaderCircle,
@@ -58,6 +59,128 @@ function formatDate(value, options = { month: "short", day: "numeric", year: "nu
 
 function statusLabel(status = "created") {
   return String(status).replace(/_/g, " ");
+}
+
+function emptyPreferenceForm() {
+  return {
+    budget_inr: "",
+    preferred_cities: "",
+    preferred_localities: "",
+    property_type: "",
+    investment_horizon_years: "",
+    risk_tolerance: "",
+    locality_choice: "",
+    state: "",
+  };
+}
+
+function preferenceFormFromApi(preferences) {
+  const localities = preferences.preferred_localities || [];
+  return {
+    budget_inr: preferences.budget_inr ?? "",
+    preferred_cities: (preferences.preferred_cities || []).join(", "),
+    preferred_localities: localities.join(", "),
+    property_type: preferences.property_type || "",
+    investment_horizon_years: preferences.investment_horizon_years ?? "",
+    risk_tolerance: preferences.risk_tolerance || "",
+    locality_choice: localities.length ? "preferred" : "",
+    state: "",
+  };
+}
+
+function buildPreferencePayload(form) {
+  return {
+    budget_inr: Number(form.budget_inr),
+    preferred_cities: form.preferred_cities.split(",").map((city) => city.trim()).filter(Boolean),
+    preferred_localities: form.locality_choice === "preferred"
+      ? form.preferred_localities.split(",").map((locality) => locality.trim()).filter(Boolean)
+      : [],
+    property_type: form.property_type,
+    investment_horizon_years: Number(form.investment_horizon_years),
+    risk_tolerance: form.risk_tolerance,
+  };
+}
+
+function buildResearchPrompt(form) {
+  const localityInstructions = form.locality_choice === "preferred"
+    ? `My preferred locality is ${form.preferred_localities.trim()}. Focus on this locality; if relevant evidence is unavailable, say so and ask whether I want alternative localities suggested. Do not silently substitute another locality.`
+    : "I have no preferred locality. Suggest suitable localities within the city using the available evidence.";
+  const propertyLabel = form.property_type === "commercial"
+    ? "commercial property"
+    : prettyLabel(form.property_type).toLowerCase().replace("_", " ");
+  const article = ["apartment", "independent house"].includes(propertyLabel) ? "an" : "a";
+
+  return [
+    `I want to invest in ${article} ${propertyLabel} in ${form.preferred_cities.trim()}, ${form.state.trim()}.`,
+    `My maximum budget is ${formatCurrency(Number(form.budget_inr))}.`,
+    `My investment horizon is ${form.investment_horizon_years} years.`,
+    localityInstructions,
+    `Keep every recommendation strictly within ${form.preferred_cities.trim()}, ${form.state.trim()}. Do not include results from any other city, state, or locality outside this city.`,
+    `My risk tolerance is ${form.risk_tolerance}.`,
+    "For every suggestion, show the locality and city, relevant property-price evidence with its date/context when available, and direct source links.",
+    "Do not invent prices, sources, or facts. If required information is missing or unclear, explain what is unavailable and ask me for clarification instead of assuming a preference.",
+  ].join(" ");
+}
+
+function markdownValue(value) {
+  if (value == null) return "Not provided";
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return String(value);
+  if (Array.isArray(value)) {
+    if (!value.length) return "None";
+    return value.map((item) => {
+      if (item && typeof item === "object") {
+        const label = item.title || item.name || item.locality || item.label;
+        const url = item.url || item.link || item.source_url;
+        if (label && url) return `- [${label}](${url})`;
+        return `- ${Object.entries(item).map(([key, child]) => `**${prettyLabel(key)}:** ${markdownValue(child)}`).join(" · ")}`;
+      }
+      return `- ${markdownValue(item)}`;
+    }).join("\n");
+  }
+  return Object.entries(value)
+    .map(([key, child]) => `**${prettyLabel(key)}:** ${markdownValue(child)}`)
+    .join("\n\n");
+}
+
+function buildResearchMarkdown(session, research) {
+  const report = research.report || {};
+  const title = session.title || report.locality || report.city || "EstateIQ research";
+  const sections = [
+    `# ${title}`,
+    "",
+    `- **Status:** ${statusLabel(research.status)}`,
+    `- **Created:** ${formatDate(session.created_at)}`,
+    `- **Exported:** ${formatDate(new Date().toISOString())}`,
+  ];
+
+  if (research.preferences) {
+    sections.push("", "## Investment brief", "", markdownValue(research.preferences));
+  }
+  if (research.locality_rankings?.length) {
+    sections.push("", "## Locality rankings", "", markdownValue(research.locality_rankings));
+  }
+  if (Object.keys(report).length) {
+    sections.push("", "## Research report", "");
+    for (const [key, value] of Object.entries(report)) {
+      if (value == null || (Array.isArray(value) && value.length === 0)) continue;
+      sections.push(`### ${prettyLabel(key)}`, "", markdownValue(value), "");
+    }
+  }
+  if (research.message) sections.push("", "## Research note", "", research.message);
+  if (research.errors?.length) sections.push("", "## Warnings", "", markdownValue(research.errors));
+  return `${sections.join("\n").trim()}\n`;
+}
+
+function downloadMarkdown(session, research) {
+  const content = buildResearchMarkdown(session, research);
+  const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  const filename = (session.title || "estateiq-research").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  anchor.href = url;
+  anchor.download = `${filename || "estateiq-research"}.md`;
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function App() {
@@ -108,9 +231,27 @@ function App() {
   }, [theme]);
 
   useEffect(() => {
-    apiRequest("/health")
-      .then(setHealth)
-      .catch(() => setHealth({ status: "unavailable" }));
+    let active = true;
+    let checking = false;
+    const checkHealth = async () => {
+      if (checking) return;
+      checking = true;
+      try {
+        const result = await apiRequest("/health");
+        if (active) setHealth(result);
+      } catch {
+        if (active) setHealth({ status: "unavailable" });
+      } finally {
+        checking = false;
+      }
+    };
+
+    checkHealth();
+    const intervalId = window.setInterval(checkHealth, 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
   }, []);
 
   useEffect(() => {
@@ -178,15 +319,17 @@ function App() {
     }
   };
 
-  const handleNewResearch = async ({ title, query }) => {
+  const handleNewResearch = async ({ title, form }) => {
     clearAlerts();
     setBusy("research");
     setResearch(null);
+    const query = buildResearchPrompt(form);
+    const researchTitle = title.trim() || `${prettyLabel(form.property_type)} in ${form.preferred_cities.trim()}`;
     try {
       const created = await apiRequest("/api/v1/research/sessions", {
         method: "POST",
         token,
-        body: JSON.stringify(title.trim() ? { title: title.trim() } : {}),
+        body: JSON.stringify({ title: researchTitle }),
       });
       setActiveSession(created);
       setPage("overview");
@@ -588,29 +731,79 @@ function StatCard({ icon, label, value, caption, wide }) {
 
 function ResearchComposer({ onSubmit, busy }) {
   const [title, setTitle] = useState("");
-  const [query, setQuery] = useState("");
+  const [form, setForm] = useState(emptyPreferenceForm);
   const [focused, setFocused] = useState(false);
   const submit = async (event) => {
     event.preventDefault();
-    if (!query.trim() || busy) return;
-    await onSubmit({ title, query });
+    if (busy) return;
+    if (form.preferred_cities.includes(",")) {
+      setFocused(true);
+      return;
+    }
+    await onSubmit({ title, form });
     setTitle("");
-    setQuery("");
+    setForm(emptyPreferenceForm());
   };
-  const suggestions = [
-    "I’m considering a 2-bedroom apartment in Pune under ₹90 lakh, with a 5-year horizon.",
-    "Which neighborhoods in Hyderabad look promising for a first-time property investor?",
-  ];
 
   return (
     <section className={`composer-card ${focused ? "composer-focused" : ""}`} id="research-composer">
-      <div className="composer-head"><div className="composer-icon"><Search size={17} /></div><div><span className="section-eyebrow">START WITH YOUR THESIS</span><h2>What are you looking to understand?</h2></div><span className="composer-step">01 <i /> 03</span></div>
-      <form onSubmit={submit}>
-        <input className="brief-title-input" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Give this brief a name (optional)" maxLength={200} aria-label="Research brief title" />
-        <div className="query-wrap"><textarea value={query} onChange={(event) => setQuery(event.target.value)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} placeholder="Share a location, your budget, property type or what matters most to you…" maxLength={20000} rows={4} required aria-label="Research question" /><span className="query-count">{query.length.toLocaleString()} / 20,000</span></div>
-        <div className="composer-bottom"><div className="suggestions"><span>TRY</span>{suggestions.map((suggestion, index) => <button key={suggestion} type="button" onClick={() => setQuery(suggestion)}>{index === 0 ? "A specific brief" : "Explore a market"} <ArrowUpRight size={12} /></button>)}</div><button className="primary-button research-button" disabled={busy || !query.trim()} type="submit">{busy ? <><LoaderCircle className="spin" size={15} /> Researching…</> : <>Build my research <ArrowRight size={15} /></>}</button></div>
+      <div className="composer-head"><div className="composer-icon"><Search size={17} /></div><div><span className="section-eyebrow">START WITH YOUR THESIS</span><h2>Build a complete investment brief.</h2></div></div>
+      <form onSubmit={submit} className="structured-research-form">
+        <p className="form-intro">Every field is required so your report can stay focused on your budget, location and risk comfort.</p>
+        <div className="form-grid">
+          <label className="form-field">Property type
+            <select required value={form.property_type} onChange={(event) => setForm((current) => ({ ...current, property_type: event.target.value }))}>
+              <option value="" disabled>Choose a property type</option>
+              <option value="apartment">Apartment</option>
+              <option value="independent_house">Independent house</option>
+              <option value="plot">Plot</option>
+              <option value="commercial">Commercial property</option>
+            </select>
+          </label>
+          <label className="form-field">City
+            <input required value={form.preferred_cities} onChange={(event) => setForm((current) => ({ ...current, preferred_cities: event.target.value }))} placeholder="e.g. Pune" autoComplete="address-level2" />
+            {form.preferred_cities.includes(",") && <span className="validation-hint">Use one city per research brief.</span>}
+          </label>
+          <label className="form-field">State
+            <input required value={form.state} onChange={(event) => setForm((current) => ({ ...current, state: event.target.value }))} placeholder="e.g. Maharashtra" autoComplete="address-level1" />
+          </label>
+          <label className="form-field">Maximum budget (₹)
+            <input required type="number" min="1" step="1" value={form.budget_inr} onChange={(event) => setForm((current) => ({ ...current, budget_inr: event.target.value }))} placeholder="e.g. 8000000" inputMode="numeric" />
+            <span className="field-help">Enter the amount in rupees (₹80 lakh = 8000000).</span>
+          </label>
+          <label className="form-field">Investment horizon
+            <span className="input-suffix"><input required type="number" min="1" max="100" step="1" value={form.investment_horizon_years} onChange={(event) => setForm((current) => ({ ...current, investment_horizon_years: event.target.value }))} placeholder="e.g. 5" /><span>years</span></span>
+          </label>
+          <label className="form-field">Risk tolerance
+            <select required value={form.risk_tolerance} onChange={(event) => setForm((current) => ({ ...current, risk_tolerance: event.target.value }))}>
+              <option value="" disabled>Choose your comfort level</option>
+              <option value="low">Low — prioritize stability</option>
+              <option value="medium">Medium — balance growth and risk</option>
+              <option value="high">High — comfortable with volatility</option>
+            </select>
+          </label>
+          <fieldset className="locality-fieldset">
+            <legend>Do you have a preferred locality? <span>Choose one</span></legend>
+            <div className="choice-row">
+              <label className={`choice-card ${form.locality_choice === "preferred" ? "choice-selected" : ""}`}>
+                <input type="radio" name="research-locality-choice" value="preferred" required checked={form.locality_choice === "preferred"} onChange={() => setForm((current) => ({ ...current, locality_choice: "preferred" }))} />
+                <span><strong>Yes, I have one</strong><small>I’ll enter the locality below.</small></span>
+              </label>
+              <label className={`choice-card ${form.locality_choice === "suggest" ? "choice-selected" : ""}`}>
+                <input type="radio" name="research-locality-choice" value="suggest" required checked={form.locality_choice === "suggest"} onChange={() => setForm((current) => ({ ...current, locality_choice: "suggest", preferred_localities: "" }))} />
+                <span><strong>No, suggest options</strong><small>Find suitable localities in my city.</small></span>
+              </label>
+            </div>
+            {form.locality_choice === "preferred" && <label className="form-field locality-input">Preferred locality
+              <input required value={form.preferred_localities} onChange={(event) => setForm((current) => ({ ...current, preferred_localities: event.target.value }))} placeholder="e.g. Baner" />
+            </label>}
+          </fieldset>
+        </div>
+        <div className="research-title-row"><label className="form-field">Brief name <span className="optional-label">Optional</span>
+          <input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="e.g. Pune apartment investment" maxLength={200} />
+        </label></div>
+        <div className="composer-bottom structured-form-bottom"><div className="composer-footnote"><Sparkles size={13} /> We’ll ask before suggesting alternatives to a preferred locality.</div><button className="primary-button research-button" disabled={busy} type="submit">{busy ? <><LoaderCircle className="spin" size={15} /> Researching…</> : <>Build my research <ArrowRight size={15} /></>}</button></div>
       </form>
-      <div className="composer-footnote"><Sparkles size={13} /> A natural-language brief is all you need. We’ll ask if a detail needs clarifying.</div>
     </section>
   );
 }
@@ -620,7 +813,7 @@ function SessionPage({ session, research, loading, busy, onResume, onDelete, onB
   return (
     <section className="session-detail-page">
       <div className="detail-back-row"><button className="back-button" onClick={onBack}><ArrowLeft size={15} /> All research</button><button className="detail-delete" onClick={onDelete}><X size={15} /> Delete brief</button></div>
-      <div className="detail-heading"><div><span className="section-eyebrow">RESEARCH BRIEF · {session.thread_id?.slice(0, 8).toUpperCase()}</span><h1>{session.title || "Untitled research"}</h1><p>Created {formatDate(session.created_at)} <span className="dot-separator">·</span> Updated {formatDate(session.updated_at)}</p></div><span className={`status-pill status-${String(research?.status || session.status || "created").toLowerCase().replace(/[^a-z_]/g, "")}`}><span />{statusLabel(research?.status || session.status)}</span></div>
+      <div className="detail-heading"><div><span className="section-eyebrow">RESEARCH BRIEF · {session.thread_id?.slice(0, 8).toUpperCase()}</span><h1>{session.title || "Untitled research"}</h1><p>Created {formatDate(session.created_at)} <span className="dot-separator">·</span> Updated {formatDate(session.updated_at)}</p></div><div className="detail-heading-actions"><span className={`status-pill status-${String(research?.status || session.status || "created").toLowerCase().replace(/[^a-z_]/g, "")}`}><span />{statusLabel(research?.status || session.status)}</span>{hasResearch && <div className="export-actions"><button type="button" className="secondary-button" onClick={() => downloadMarkdown(session, research)}><Download size={15} /> Markdown</button><button type="button" className="secondary-button" title="Opens the print dialog; choose Save as PDF." onClick={() => window.print()}><Download size={15} /> Save as PDF</button></div>}</div></div>
       {loading ? <div className="detail-loading"><LoaderCircle className="spin" size={22} /><span>Retrieving your saved research…</span></div> : !hasResearch ? (
         <div className="not-started-card"><div className="empty-icon"><Clock3 size={22} /></div><div><h2>This brief is ready when you are.</h2><p>No research result has been saved yet. Start a new brief to explore another investment question.</p></div><button className="primary-button" onClick={onNew}>Start a new brief <ArrowRight size={15} /></button></div>
       ) : (
@@ -756,34 +949,119 @@ function SourcesSection({ sources }) {
 }
 
 function PreferencesPage({ token }) {
-  const [preferences, setPreferences] = useState(null);
+  const [form, setForm] = useState(emptyPreferenceForm);
+  const [hasSavedPreferences, setHasSavedPreferences] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [saving, setSaving] = useState(false);
   useEffect(() => {
     let active = true;
     apiRequest("/api/v1/preferences/me", { token })
-      .then((data) => active && setPreferences(data.preferences))
+      .then((data) => {
+        if (!active) return;
+        const preferences = data.preferences || data;
+        setForm(preferenceFormFromApi(preferences));
+        setHasSavedPreferences(true);
+      })
       .catch((requestError) => {
         if (!active) return;
-        if (requestError.status === 404) setNotFound(true);
+        if (requestError.status === 404) {
+          setForm(emptyPreferenceForm());
+          setHasSavedPreferences(false);
+        }
         else setError(requestError.message);
       })
       .finally(() => active && setLoading(false));
     return () => { active = false; };
   }, [token]);
-  const values = preferences ? [
-    ["Investment budget", preferences.budget_inr != null ? formatCurrency(preferences.budget_inr) : null, <BarChart3 size={17} />],
-    ["Preferred cities", preferences.preferred_cities?.join(", "), <MapPin size={17} />],
-    ["Preferred localities", preferences.preferred_localities?.join(", "), <Compass size={17} />],
-    ["Property type", preferences.property_type ? prettyLabel(preferences.property_type) : null, <House size={17} />],
-    ["Investment horizon", preferences.investment_horizon_years ? `${preferences.investment_horizon_years} years` : null, <Clock3 size={17} />],
-    ["Risk comfort", preferences.risk_tolerance ? prettyLabel(preferences.risk_tolerance) : null, <ShieldCheck size={17} />],
-  ].filter(([, value]) => value) : [];
-  return <section className="preferences-page"><span className="section-eyebrow">YOUR INVESTMENT LENS</span><h1>Preferences, remembered.</h1><p className="preferences-intro">The details your research has learned from you. These preferences help shape future briefs.</p>
-    {loading ? <div className="detail-loading"><LoaderCircle className="spin" size={22} /><span>Retrieving your saved preferences…</span></div> : error ? <Alert kind="error" message={error} /> : notFound ? <div className="not-started-card"><div className="empty-icon"><Bookmark size={21} /></div><div><h2>Your point of view takes shape over time.</h2><p>Complete a research brief and your investment preferences will be saved here.</p></div></div> : <div className="preferences-grid">{values.map(([label, value, icon]) => <article className="preference-tile" key={label}><div>{icon}<span>{label}</span></div><strong>{value}</strong></article>)}</div>}
-    <div className="preferences-note"><ShieldCheck size={16} /><p>Your preferences are private to your account and used only to personalize your research.</p></div>
+  const savePreferences = async (event) => {
+    event.preventDefault();
+    setError("");
+    setMessage("");
+    setSaving(true);
+    try {
+      const payload = buildPreferencePayload(form);
+      await apiRequest("/api/v1/preferences/me", {
+        method: hasSavedPreferences ? "PUT" : "POST",
+        token,
+        body: JSON.stringify(payload),
+      });
+      setHasSavedPreferences(true);
+      setMessage("Your preferences have been saved.");
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  return <section className="preferences-page">
+    <span className="section-eyebrow">YOUR INVESTMENT LENS</span>
+    <h1>Preferences, remembered.</h1>
+    <p className="preferences-intro">Set or update the details that shape your property research. Every field is required, including your choice to name a locality or ask us to suggest one.</p>
+    {error && <Alert kind="error" message={error} onClose={() => setError("")} />}
+    {message && <Alert kind="success" message={message} onClose={() => setMessage("")} />}
+    {loading ? <div className="detail-loading"><LoaderCircle className="spin" size={22} /><span>Retrieving your saved preferences…</span></div> : (
+      <form className="preferences-editor" onSubmit={savePreferences}>
+        <PreferenceFields values={form} onChange={setForm} allowMultipleCities />
+        <div className="preferences-form-footer">
+          <div className="preferences-note"><ShieldCheck size={16} /><p>Your preferences are private to your account.</p></div>
+          <button className="primary-button" type="submit" disabled={saving}>{saving ? <><LoaderCircle className="spin" size={15} /> Saving…</> : <>{hasSavedPreferences ? "Update preferences" : "Save preferences"} <Check size={15} /></>}</button>
+        </div>
+      </form>
+    )}
   </section>;
+}
+
+function PreferenceFields({ values, onChange, allowMultipleCities = false }) {
+  const update = (name, value) => onChange((current) => ({ ...current, [name]: value }));
+  return (
+    <div className="form-grid preference-fields-grid">
+      <label className="form-field">Property type
+        <select required value={values.property_type} onChange={(event) => update("property_type", event.target.value)}>
+          <option value="" disabled>Choose a property type</option>
+          <option value="apartment">Apartment</option>
+          <option value="independent_house">Independent house</option>
+          <option value="plot">Plot</option>
+          <option value="commercial">Commercial property</option>
+        </select>
+      </label>
+      <label className="form-field">{allowMultipleCities ? "Preferred city or cities" : "City"}
+        <input required value={values.preferred_cities} onChange={(event) => update("preferred_cities", event.target.value)} placeholder={allowMultipleCities ? "Separate cities with commas" : "e.g. Pune"} autoComplete="address-level2" />
+      </label>
+      <label className="form-field">Maximum budget (₹)
+        <input required type="number" min="1" step="1" value={values.budget_inr} onChange={(event) => update("budget_inr", event.target.value)} placeholder="e.g. 8000000" inputMode="numeric" />
+        <span className="field-help">Enter the amount in rupees (₹80 lakh = 8000000).</span>
+      </label>
+      <label className="form-field">Investment horizon
+        <span className="input-suffix"><input required type="number" min="1" max="100" step="1" value={values.investment_horizon_years} onChange={(event) => update("investment_horizon_years", event.target.value)} placeholder="e.g. 5" /><span>years</span></span>
+      </label>
+      <label className="form-field">Risk tolerance
+        <select required value={values.risk_tolerance} onChange={(event) => update("risk_tolerance", event.target.value)}>
+          <option value="" disabled>Choose your comfort level</option>
+          <option value="low">Low — prioritize stability</option>
+          <option value="medium">Medium — balance growth and risk</option>
+          <option value="high">High — comfortable with volatility</option>
+        </select>
+      </label>
+      <fieldset className="locality-fieldset">
+        <legend>Do you have a preferred locality? <span>Choose one</span></legend>
+        <div className="choice-row">
+          <label className={`choice-card ${values.locality_choice === "preferred" ? "choice-selected" : ""}`}>
+            <input type="radio" name="preferences-locality-choice" value="preferred" required checked={values.locality_choice === "preferred"} onChange={() => onChange((current) => ({ ...current, locality_choice: "preferred" }))} />
+            <span><strong>Yes, I have one</strong><small>Enter the locality below.</small></span>
+          </label>
+          <label className={`choice-card ${values.locality_choice === "suggest" ? "choice-selected" : ""}`}>
+            <input type="radio" name="preferences-locality-choice" value="suggest" required checked={values.locality_choice === "suggest"} onChange={() => onChange((current) => ({ ...current, locality_choice: "suggest", preferred_localities: "" }))} />
+            <span><strong>No, suggest options</strong><small>Leave locality suggestions to the research.</small></span>
+          </label>
+        </div>
+        {values.locality_choice === "preferred" && <label className="form-field locality-input">{allowMultipleCities ? "Preferred locality or localities" : "Preferred locality"}
+          <input required value={values.preferred_localities} onChange={(event) => update("preferred_localities", event.target.value)} placeholder={allowMultipleCities ? "Separate localities with commas" : "e.g. Baner"} />
+        </label>}
+      </fieldset>
+    </div>
+  );
 }
 
 function Alert({ kind, message, onClose }) {

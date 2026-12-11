@@ -1,6 +1,6 @@
 # EstateIQ React frontend
 
-A JavaScript-only React application for the EstateIQ FastAPI backend. It includes account registration and sign-in, a research workspace, saved session history, clarification and resume flows, report rendering, saved preferences, and light/dark themes.
+A JavaScript-only React application for the EstateIQ FastAPI backend. It includes account registration and sign-in, a structured research brief, saved session history, clarification and resume flows, report rendering, editable saved preferences, Markdown/PDF exports, and light/dark themes.
 
 ## Run locally
 
@@ -35,9 +35,9 @@ On the backend service, set `CORS_ORIGINS` to the frontend's deployed origin (fo
 
 ## Backend integration
 
-The app uses the authenticated `/api/v1/auth/*`, `/api/v1/research/sessions/*`, and `/api/v1/preferences/me` routes described in `API_GUIDE.md`. It sends bearer tokens for protected requests and clears the locally stored token on sign-out or an expired-token response. Browser storage is used for the access token; the backend currently has no refresh-token endpoint.
+The app uses the authenticated `/api/v1/auth/*`, `/api/v1/research/sessions/*`, and `/api/v1/preferences/me` routes described in `API_GUIDE.md`. Saved preferences are loaded with `GET`, created with `POST`, and replaced with `PUT`; mutation requests send the six preference fields directly as JSON. The structured research form requires a property type, one city and state, budget, horizon, risk tolerance, and an explicit choice to specify a locality or request suggestions. The generated research prompt constrains results to the selected city and requests price evidence and source links.
 
-For research requests that exceed the two-minute browser wait, the app checks the session detail endpoint before suggesting a retry. API errors are displayed in the workspace.
+Use **Markdown** to download the research result as a `.md` file. **Save as PDF** opens the browser print dialog; choose **Save as PDF** as the destination. For research requests that exceed the two-minute browser wait, the app checks the session detail endpoint before suggesting a retry. API errors are displayed in the workspace.
 
 ## Production build
 

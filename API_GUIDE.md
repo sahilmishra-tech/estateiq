@@ -52,6 +52,8 @@ expires.
 | `GET` | `/api/v1/research/sessions/{thread_id}` | Yes | Get session and saved research result |
 | `DELETE` | `/api/v1/research/sessions/{thread_id}` | Yes | Delete session and graph checkpoint |
 | `GET` | `/api/v1/preferences/me` | Yes | Get the signed-in user's saved preferences |
+| `POST` | `/api/v1/preferences/me` | Yes | Create the signed-in user's saved preferences |
+| `PUT` | `/api/v1/preferences/me` | Yes | Replace the signed-in user's saved preferences |
 | `GET` | `/api/v1/preferences/{user_id}` | Yes | Get preferences if `user_id` is the caller |
 | `POST` | `/api/v1/research` | Yes | Legacy: run research using a supplied `thread_id` |
 | `POST` | `/api/v1/research/{thread_id}/resume` | Yes | Legacy resume path |
@@ -391,6 +393,32 @@ Requires a bearer token. Returns the caller's saved preferences:
 
 Preferences may not exist until the research workflow has collected and saved
 them; in that case the endpoint returns `404`.
+
+### `POST /api/v1/preferences/me` and `PUT /api/v1/preferences/me`
+
+Both routes require a bearer token. `POST` creates the caller's preferences;
+`PUT` replaces the caller's current preferences. Send the preference object
+directly as the JSON request body (do not wrap it in a `preferences` property):
+
+```json
+{
+  "budget_inr": 8000000,
+  "preferred_cities": ["Pune"],
+  "preferred_localities": [],
+  "property_type": "apartment",
+  "investment_horizon_years": 5,
+  "risk_tolerance": "medium"
+}
+```
+
+Use an empty `preferred_localities` array when the user has no preferred
+locality and wants the research workflow to suggest options. The frontend
+requires the user to explicitly choose between entering a preferred locality
+and requesting suggestions. `property_type` accepts `apartment`,
+`independent_house`, `plot`, or `commercial`; `risk_tolerance` accepts `low`,
+`medium`, or `high`. The city and state used to constrain a research prompt are
+also collected from the user; only the city is represented in
+`preferred_cities`.
 
 ### `GET /api/v1/preferences/{user_id}`
 
