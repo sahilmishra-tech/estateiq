@@ -499,14 +499,19 @@ start.
 1. Register or log in; store the access token using the frontend's chosen
    secure client-side approach.
 2. Attach `Authorization: Bearer <token>` to all protected API requests.
-3. Create a research session and retain its returned `thread_id`.
-4. Call the session's `/generate` endpoint with the user's natural-language
+3. Before generating research, get the current preferences. Replace them with
+   `PUT /api/v1/preferences/me`, or create them with `POST` if the GET returns
+   `404`. Send the current brief's six preference fields directly as JSON;
+   send `preferred_localities: []` when the user requests locality suggestions
+   so an earlier preferred locality is not reused.
+4. Create a research session and retain its returned `thread_id`.
+5. Call the session's `/generate` endpoint with the user's natural-language
    investment query.
-5. If the response status is `needs_clarification`, collect an answer and call
+6. If the response status is `needs_clarification`, collect an answer and call
    `/resume`; repeat if another clarification is requested.
-6. Render the `report`, `locality_rankings`, preferences, and any `errors`
+7. Render the `report`, `locality_rankings`, preferences, and any `errors`
    returned. For session history/reload, use the list and detail endpoints.
-7. On logout, call `/logout` if desired and always remove the token locally.
+8. On logout, call `/logout` if desired and always remove the token locally.
 
 The interactive `/docs` page and `/openapi.json` on the deployed service are
 the source of truth if a response schema changes.

@@ -101,10 +101,27 @@ function buildPreferencePayload(form) {
   };
 }
 
+async function persistResearchPreferences(form, token) {
+  const payload = buildPreferencePayload(form);
+  let method = "POST";
+  try {
+    await apiRequest("/api/v1/preferences/me", { token });
+    method = "PUT";
+  } catch (requestError) {
+    if (requestError.status !== 404) throw requestError;
+  }
+
+  await apiRequest("/api/v1/preferences/me", {
+    method,
+    token,
+    body: JSON.stringify(payload),
+  });
+}
+
 function buildResearchPrompt(form) {
   const localityInstructions = form.locality_choice === "preferred"
     ? `My preferred locality is ${form.preferred_localities.trim()}. Focus on this locality; if relevant evidence is unavailable, say so and ask whether I want alternative localities suggested. Do not silently substitute another locality.`
-    : "I have no preferred locality. Suggest suitable localities within the city using the available evidence.";
+    : "I have no preferred locality for this brief. Do not reuse any previously saved locality preference. Suggest suitable localities within the city using the available evidence.";
   const propertyLabel = form.property_type === "commercial"
     ? "commercial property"
     : prettyLabel(form.property_type).toLowerCase().replace("_", " ");
@@ -190,7 +207,6 @@ function App() {
   const [sessions, setSessions] = useState([]);
   const [activeSession, setActiveSession] = useState(null);
   const [research, setResearch] = useState(null);
-  const [health, setHealth] = useState(null);
   const [page, setPage] = useState("overview");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [loadingApp, setLoadingApp] = useState(Boolean(token));
@@ -229,30 +245,6 @@ function App() {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem(THEME_KEY, theme);
   }, [theme]);
-
-  useEffect(() => {
-    let active = true;
-    let checking = false;
-    const checkHealth = async () => {
-      if (checking) return;
-      checking = true;
-      try {
-        const result = await apiRequest("/health");
-        if (active) setHealth(result);
-      } catch {
-        if (active) setHealth({ status: "unavailable" });
-      } finally {
-        checking = false;
-      }
-    };
-
-    checkHealth();
-    const intervalId = window.setInterval(checkHealth, 30_000);
-    return () => {
-      active = false;
-      window.clearInterval(intervalId);
-    };
-  }, []);
 
   useEffect(() => {
     if (!token) {
@@ -326,6 +318,7 @@ function App() {
     const query = buildResearchPrompt(form);
     const researchTitle = title.trim() || `${prettyLabel(form.property_type)} in ${form.preferred_cities.trim()}`;
     try {
+      await persistResearchPreferences(form, token);
       const created = await apiRequest("/api/v1/research/sessions", {
         method: "POST",
         token,
@@ -415,7 +408,6 @@ function App() {
         theme={theme}
         onToggleTheme={toggleTheme}
         error={error}
-        health={health}
       />
     );
   }
@@ -488,7 +480,6 @@ function App() {
             <span>{page === "preferences" ? "Preferences" : activeSession?.title || "Overview"}</span>
           </div>
           <div className="topbar-actions">
-            <span className={`api-indicator ${health?.status === "ok" ? "api-online" : ""}`}><span />{health?.status === "ok" ? "API connected" : health?.status === "unavailable" ? "API unavailable" : "Checking API"}</span>
             <button className="icon-button theme-toggle" onClick={toggleTheme} title={`Switch to ${theme === "light" ? "dark" : "light"} mode`} aria-label="Toggle color theme">
               {theme === "light" ? <Moon size={17} /> : <Sun size={17} />}
             </button>
@@ -533,7 +524,7 @@ function App() {
   );
 }
 
-function AuthScreen({ onAuthenticated, theme, onToggleTheme, error, health }) {
+function AuthScreen({ onAuthenticated, theme, onToggleTheme, error }) {
   const [mode, setMode] = useState("login");
   const [formError, setFormError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -607,7 +598,6 @@ function AuthScreen({ onAuthenticated, theme, onToggleTheme, error, health }) {
       <section className="auth-side">
         <div className="auth-side-top">
           <span className="auth-mobile-brand"><Brand /></span>
-          <span className={`api-indicator ${health?.status === "ok" ? "api-online" : ""}`}><span />{health?.status === "ok" ? "All systems operational" : "Connecting to your workspace"}</span>
         </div>
         <div className="auth-card">
           <div className="auth-kicker">{isRegister ? "A MORE INFORMED MOVE" : "WELCOME BACK"}</div>
