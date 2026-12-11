@@ -30,7 +30,7 @@ import {
   TrendingUp,
   X,
 } from "lucide-react";
-import { API_BASE_URL, apiRequest, runResearchRequest } from "./api.js";
+import { API_BASE_URL, ApiConnectionError, apiRequest, runResearchRequest } from "./api.js";
 
 const TOKEN_KEY = "estateiq_access_token";
 const THEME_KEY = "estateiq_theme";
@@ -335,10 +335,25 @@ function App() {
         setResearch(result);
         setNotice(result.status === "needs_clarification" ? "A quick follow-up will help us sharpen this research." : "Your research is ready.");
       } catch (requestError) {
-        if (requestError.name === "AbortError") {
-          const current = await apiRequest(`/api/v1/research/sessions/${encodeURIComponent(created.thread_id)}`, { token });
-          setResearch(current.research || null);
-          setNotice(current.research ? "Research completed while you were waiting." : "Research is still processing. Reopen this session shortly to check its progress.");
+        if (requestError.name === "AbortError" || requestError instanceof ApiConnectionError) {
+          try {
+            const current = await apiRequest(`/api/v1/research/sessions/${encodeURIComponent(created.thread_id)}`, { token });
+            setActiveSession(current);
+            setResearch(current.research || null);
+            if (current.research) {
+              setNotice("Research completed while you were waiting.");
+            } else if (requestError instanceof ApiConnectionError) {
+              setError("The connection dropped before the research result arrived. Your brief is saved and may still be processing. Reopen this session shortly to check its status before starting another brief.");
+            } else {
+              setNotice("Research is still processing. Reopen this session shortly to check its progress.");
+            }
+          } catch (statusError) {
+            if (requestError instanceof ApiConnectionError) {
+              setError(`${requestError.message} We couldn't verify whether this research completed. Your brief is saved in history; check it before retrying.`);
+            } else {
+              throw statusError;
+            }
+          }
         } else {
           throw requestError;
         }

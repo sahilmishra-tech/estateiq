@@ -295,8 +295,10 @@ or `commercial`; risk values are `low`, `medium`, or `high`.
 
 If `status` is `needs_clarification`, send the user's answer to the resume
 endpoint. Otherwise, show or store the returned research data. Research can
-take time; if the frontend request times out, check the session endpoint before
-restarting anything.
+take time, and a browser or hosting proxy may close the connection before the
+backend finishes. If the generate request times out or loses its connection,
+check the session endpoint before retrying; the session may still be processing
+or may already contain the result.
 
 ### `POST /api/v1/research/sessions/{thread_id}/resume`
 

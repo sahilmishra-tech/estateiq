@@ -9,6 +9,16 @@ export class ApiError extends Error {
   }
 }
 
+export class ApiConnectionError extends Error {
+  constructor() {
+    super(
+      `The browser could not complete its connection to the API at ${API_BASE_URL}. ` +
+      "This may be caused by a network issue, CORS rejection, or a request timeout.",
+    );
+    this.name = "ApiConnectionError";
+  }
+}
+
 export async function apiRequest(path, { token, ...options } = {}) {
   let response;
   try {
@@ -24,10 +34,7 @@ export async function apiRequest(path, { token, ...options } = {}) {
     if (error.name === "AbortError") {
       throw error;
     }
-    throw new Error(
-      `Could not connect to the API at ${API_BASE_URL} from ${window.location.origin}. ` +
-      "Check the backend URL and ensure the backend CORS_ORIGINS includes this frontend origin.",
-    );
+    throw new ApiConnectionError();
   }
 
   const rawBody = await response.text();
