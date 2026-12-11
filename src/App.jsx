@@ -813,8 +813,7 @@ function SessionPage({ session, research, loading, busy, onResume, onDelete, onB
           {research.message && research.status !== "needs_clarification" && research.status !== "no_localities_found" && <div className="inline-notice"><Sparkles size={17} /><span>{research.message}</span></div>}
           {research.errors?.length > 0 && <div className="warning-card"><CircleHelp size={17} /><div><strong>A note on this research</strong>{research.errors.map((item, index) => <p key={index}>{typeof item === "string" ? item : item.message || JSON.stringify(item)}</p>)}</div></div>}
           {research.preferences && <PreferenceSummary preferences={research.preferences} />}
-          {research.locality_rankings?.length > 0 && <RankingSection rankings={research.locality_rankings} />}
-          {research.report ? <ReportView report={research.report} /> : !research.locality_rankings?.length && research.status !== "needs_clarification" && research.status !== "no_localities_found" && <div className="not-started-card"><div className="empty-icon"><FileText size={22} /></div><div><h2>Research is still coming together.</h2><p>Check back in a moment to see the saved findings for this brief.</p></div></div>}
+          {research.report ? <ReportView report={research.report} rankings={research.locality_rankings} /> : research.locality_rankings?.length > 0 ? <RankingSection rankings={research.locality_rankings} /> : research.status !== "needs_clarification" && research.status !== "no_localities_found" && <div className="not-started-card"><div className="empty-icon"><FileText size={22} /></div><div><h2>Research is still coming together.</h2><p>Check back in a moment to see the saved findings for this brief.</p></div></div>}
         </>
       )}
     </section>
@@ -856,26 +855,75 @@ function RankingSection({ rankings }) {
         const data = typeof item === "object" && item !== null ? item : { locality: String(item) };
         const name = data.locality || data.name || data.locality_name || `Locality ${index + 1}`;
         const score = data.score ?? data.total_score ?? data.ranking_score;
-        return <article className="ranking-card" key={`${name}-${index}`}><div className="ranking-top"><span className="ranking-number">{String(index + 1).padStart(2, "0")}</span><span className="ranking-trend"><TrendingUp size={15} /></span></div><h3>{name}</h3><p>{data.city || data.region || "Locality insight"}</p><div className="ranking-bottom"><span>{data.verdict || data.status || "Research signal"}</span><strong>{score != null ? `${score}${typeof score === "number" ? "/100" : ""}` : "—"}</strong></div></article>;
+        const details = Object.fromEntries(Object.entries(data).filter(([key]) => !["locality", "name", "locality_name", "city", "region", "score", "total_score", "ranking_score", "verdict", "status"].includes(key)));
+        return <article className="ranking-card" key={`${name}-${index}`}><div className="ranking-top"><span className="ranking-number">{String(index + 1).padStart(2, "0")}</span><span className="ranking-trend"><TrendingUp size={15} /></span></div><h3>{name}</h3><p>{data.city || data.region || "Locality insight"}</p><div className="ranking-bottom"><span>{data.verdict || data.status || "Research signal"}</span><strong>{score != null ? `${score}${typeof score === "number" ? "/100" : ""}` : "—"}</strong></div>{Object.keys(details).length > 0 && <div className="ranking-details"><ReportValue value={details} /></div>}</article>;
       })}</div>
     </section>
   );
 }
 
-const reportSections = [
-  { key: "findings", title: "What the research found", eyebrow: "THE EVIDENCE" },
-  { key: "risks", title: "Risks to weigh", eyebrow: "A CLEAR-EYED VIEW" },
-  { key: "overall_risks", title: "Risks to weigh", eyebrow: "A CLEAR-EYED VIEW" },
-  { key: "recommendations", title: "Consider your next steps", eyebrow: "THOUGHTFUL NEXT STEPS" },
-  { key: "due_diligence_checklist", title: "Before you commit", eyebrow: "DUE DILIGENCE" },
-  { key: "data_gaps", title: "Where the picture is incomplete", eyebrow: "DATA GAPS" },
-  { key: "sources", title: "Explore the sources", eyebrow: "FURTHER READING" },
+const reportGroups = [
+  {
+    title: "At a glance",
+    eyebrow: "THE OPPORTUNITY",
+    fields: [
+      ["quick_summary", "Quick summary"],
+      ["locality_overview", "Locality overview"],
+      ["investment_potential", "Investment potential"],
+    ],
+  },
+  {
+    title: "Pricing & budget",
+    eyebrow: "MARKET FIT",
+    fields: [
+      ["budget_assessments", "Budget assessments"],
+      ["budget_compatibility", "Budget compatibility"],
+      ["evidence_quality", "Evidence quality"],
+    ],
+  },
+  {
+    title: "Local market signals",
+    eyebrow: "WHAT'S CHANGING",
+    fields: [
+      ["infrastructure_projects", "Infrastructure projects"],
+      ["advantages", "Advantages"],
+      ["disadvantages", "Disadvantages"],
+    ],
+  },
+  {
+    title: "Findings & decision guide",
+    eyebrow: "THE DETAIL",
+    fields: [
+      ["findings", "Research findings"],
+      ["risks", "Risks to weigh"],
+      ["overall_risks", "Overall risks"],
+      ["recommendations", "Recommendations"],
+      ["due_diligence_checklist", "Due diligence checklist"],
+      ["data_gaps", "Data gaps & uncertainties"],
+    ],
+  },
 ];
 
-function ReportView({ report }) {
+function ReportView({ report, rankings }) {
   const locality = report.locality || report.city || "Your research";
-  const summary = report.executive_summary || report.summary || report.overview;
-  const displayed = new Set();
+  const summary = [report.executive_summary, report.summary, report.overview].find((value) => typeof value === "string" && value.trim());
+  const consumed = new Set(["locality", "city", "disclaimer", "sources", "locality_rankings"]);
+  if (typeof report.executive_summary === "string") consumed.add("executive_summary");
+  if (typeof report.summary === "string") consumed.add("summary");
+  if (typeof report.overview === "string") consumed.add("overview");
+  const reportRankings = report.locality_rankings?.length ? report.locality_rankings : rankings;
+  const orderedGroups = reportGroups.map((group) => ({
+    ...group,
+    entries: group.fields
+      .filter(([key]) => report[key] != null && (!Array.isArray(report[key]) || report[key].length > 0))
+      .map(([key, title]) => {
+        consumed.add(key);
+        return { key, title, content: report[key] };
+      }),
+  })).filter((group) => group.entries.length);
+  const additionalEntries = Object.entries(report).filter(([key, value]) =>
+    !consumed.has(key) && value != null && (!Array.isArray(value) || value.length > 0),
+  );
   return (
     <section className="report-view">
       <div className="report-cover">
@@ -883,58 +931,94 @@ function ReportView({ report }) {
         <div className="report-cover-body"><div><span className="section-eyebrow">PROPERTY OUTLOOK</span><h2>{locality}</h2>{report.city && report.locality && <p><MapPin size={14} /> {report.city}</p>}</div><div className="report-seal"><Compass size={25} /><span>RESEARCH<br />BRIEF</span></div></div>
         {summary && <p className="executive-summary">{summary}</p>}
       </div>
-      {report.budget_compatibility && <ObjectSection title="Budget compatibility" eyebrow="FIT CHECK" content={report.budget_compatibility} icon={<CheckCircle2 size={17} />} />}
-      {report.evidence_quality && <ObjectSection title="Evidence quality" eyebrow="CONFIDENCE & COVERAGE" content={report.evidence_quality} icon={<ShieldCheck size={17} />} />}
-      {report.locality_rankings?.length > 0 && <RankingSection rankings={report.locality_rankings} />}
-      <div className="report-sections">
-        {reportSections.map(({ key, title, eyebrow }) => {
-          const content = report[key];
-          if (content == null || (Array.isArray(content) && content.length === 0) || displayed.has(key)) return null;
-          if (key === "overall_risks" && report.risks != null) return null;
-          displayed.add(key);
-          if (key === "sources") return <SourcesSection key={key} sources={content} />;
-          return <ObjectSection key={key} title={title} eyebrow={eyebrow} content={content} icon={key.includes("risk") ? <ShieldCheck size={17} /> : key === "findings" ? <Search size={17} /> : <CheckCircle2 size={17} />} />;
-        })}
+      {reportRankings?.length > 0 && <RankingSection rankings={reportRankings} />}
+      <div className="report-groups">
+        {orderedGroups.map((group) => <section className="report-group" key={group.title}>
+          <div className="report-group-heading"><span className="section-eyebrow">{group.eyebrow}</span><h3>{group.title}</h3></div>
+          <div className="report-sections">{group.entries.map(({ key, title, content }) => (
+            <ObjectSection key={key} title={title} eyebrow={key.replace(/_/g, " ").toUpperCase()} content={content} />
+          ))}</div>
+        </section>)}
       </div>
+      {report.sources != null && <SourcesSection sources={report.sources} />}
+      {additionalEntries.length > 0 && <section className="report-group additional-report-data">
+        <div className="report-group-heading"><span className="section-eyebrow">MORE FROM THE REPORT</span><h3>Additional details</h3></div>
+        <div className="report-sections">{additionalEntries.map(([key, value]) => (
+          <ObjectSection key={key} title={prettyLabel(key)} eyebrow="REPORT DETAIL" content={value} />
+        ))}</div>
+      </section>}
       {report.disclaimer && <div className="disclaimer"><ShieldCheck size={15} /><p>{report.disclaimer}</p></div>}
-      {!summary && !report.findings?.length && !report.recommendations?.length && <ObjectSection title="Research details" eyebrow="FULL REPORT" content={report} icon={<FileText size={17} />} />}
     </section>
   );
 }
 
-function ObjectSection({ title, eyebrow, content, icon }) {
-  const entries = Array.isArray(content) ? content : typeof content === "object" && content !== null ? Object.entries(content).map(([label, value]) => ({ label, value })) : [content];
-  if (!entries.length) return null;
+function ObjectSection({ title, eyebrow, content }) {
   return (
-    <section className="report-section"><div className="report-section-heading"><div className="report-section-icon">{icon}</div><div><span className="section-eyebrow">{eyebrow}</span><h3>{title}</h3></div></div>
-      <div className={Array.isArray(content) ? "finding-list" : "report-fields"}>{entries.map((entry, index) => {
-        if (typeof entry === "string" || typeof entry === "number") return <div className="finding-item" key={index}><span className="finding-bullet" /><p>{String(entry)}</p></div>;
-        if (entry == null || typeof entry !== "object") return null;
-        const label = entry.label || entry.title || entry.name || entry.category || entry.metric || entry.key;
-        const rawValue = entry.value ?? entry.description ?? entry.summary ?? entry.detail ?? entry.text ?? entry.explanation;
-        if (rawValue == null && !label) {
-          return <div className="report-object-card" key={index}>{Object.entries(entry).filter(([, value]) => value != null && typeof value !== "object").slice(0, 5).map(([key, value]) => <div key={key}><span>{prettyLabel(key)}</span><strong>{String(value)}</strong></div>)}</div>;
-        }
-        return <div className="report-field" key={index}><span>{label ? prettyLabel(label) : "Insight"}</span><strong>{formatReportValue(rawValue ?? entry)}</strong>{entry.status && <em>{prettyLabel(entry.status)}</em>}</div>;
-      })}</div>
-    </section>
+    <article className="report-section">
+      <div className="report-section-heading"><span className="section-eyebrow">{eyebrow}</span><h4>{title}</h4></div>
+      <ReportValue value={content} />
+    </article>
   );
 }
 
-function formatReportValue(value) {
-  if (typeof value === "number") return Number.isInteger(value) ? value.toLocaleString("en-IN") : value.toFixed(1);
-  if (typeof value === "string") return value;
-  if (Array.isArray(value)) return value.map((item) => typeof item === "object" ? Object.values(item).filter((part) => typeof part === "string" || typeof part === "number").join(" · ") : String(item)).join(" · ");
-  if (value && typeof value === "object") return Object.entries(value).map(([key, part]) => `${prettyLabel(key)}: ${typeof part === "object" ? JSON.stringify(part) : part}`).join(" · ");
-  return value == null ? "—" : String(value);
+function ReportValue({ value, fieldName }) {
+  if (value == null) return <p className="report-value-empty">Not reported</p>;
+  if (typeof value === "number" && fieldName && /(budget|price|amount|cost|value_inr|investment_inr)/i.test(fieldName)) {
+    return <ReportText value={formatCurrency(value)} />;
+  }
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+    return <ReportText value={String(value)} />;
+  }
+  if (Array.isArray(value)) {
+    if (!value.length) return <p className="report-value-empty">No items reported</p>;
+    return <div className="report-value-list">{value.map((item, index) => <ReportValue key={index} value={item} />)}</div>;
+  }
+
+  const entries = Object.entries(value);
+  const titleKey = ["title", "name", "label", "locality", "metric", "headline"].find((key) => value[key] != null);
+  const bodyKey = ["claim", "description", "summary", "detail", "text", "explanation", "recommendation"].find((key) => value[key] != null && key !== titleKey);
+  const statusKey = ["status", "verdict", "confidence_level"].find((key) => value[key] != null);
+  const reserved = new Set([titleKey, bodyKey, statusKey].filter(Boolean));
+  const remaining = entries.filter(([key]) => !reserved.has(key));
+
+  return (
+    <article className="report-value-card">
+      {(titleKey || statusKey) && <div className="report-value-card-heading">
+        {titleKey && <h5>{prettyLabel(value[titleKey])}</h5>}
+        {statusKey && <span className="report-value-status">{prettyLabel(value[statusKey])}</span>}
+      </div>}
+      {bodyKey && <div className="report-value-body"><ReportValue value={value[bodyKey]} /></div>}
+      {remaining.length > 0 && <dl className="report-value-fields">{remaining.map(([key, child]) => (
+        <div className="report-value-field" key={key}>
+          <dt>{prettyLabel(key)}</dt>
+          <dd>{["evidence_ids", "source_ids", "evidence_refs"].includes(key) && Array.isArray(child)
+            ? <div className="evidence-reference-list">{child.map((reference, index) => {
+              const label = typeof reference === "object" && reference !== null
+                ? reference.evidence_id || reference.source_id || reference.id || reference.title || JSON.stringify(reference)
+                : reference;
+              return <span className="evidence-reference" key={`${label}-${index}`}>{label}</span>;
+            })}</div>
+            : <ReportValue value={child} fieldName={key} />}</dd>
+        </div>
+      ))}</dl>}
+    </article>
+  );
+}
+
+function ReportText({ value }) {
+  const parts = value.split(/(https?:\/\/[^\s<]+)/g);
+  return <p className="report-value-text">{parts.map((part, index) => /^https?:\/\//.test(part)
+    ? <a href={part} target="_blank" rel="noreferrer" key={index}>{part}</a>
+    : part)}</p>;
 }
 
 function SourcesSection({ sources }) {
   const items = Array.isArray(sources) ? sources : Object.entries(sources).map(([label, value]) => ({ label, value }));
-  return <section className="report-section"><div className="report-section-heading"><div className="report-section-icon"><Bookmark size={17} /></div><div><span className="section-eyebrow">FURTHER READING</span><h3>Explore the sources</h3></div></div><div className="source-list">{items.map((source, index) => {
+  return <section className="report-sources"><div className="report-group-heading"><span className="section-eyebrow">EVIDENCE & REFERENCES</span><h3>Sources behind the research</h3></div><div className="source-list">{items.map((source, index) => {
     const item = typeof source === "string" ? { title: source } : source || {};
     const href = item.url || item.link || item.source_url;
-    return <div className="source-item" key={index}><span className="source-number">{String(index + 1).padStart(2, "0")}</span><div><strong>{item.title || item.name || item.label || item.url || `Source ${index + 1}`}</strong>{(item.publisher || item.source || item.date) && <span>{[item.publisher, item.source, item.date].filter(Boolean).join(" · ")}</span>}</div>{href ? <a href={href} target="_blank" rel="noreferrer" aria-label="Open source"><ArrowUpRight size={15} /></a> : <FileText size={15} />}</div>;
+    const remaining = Object.fromEntries(Object.entries(item).filter(([key]) => !["title", "name", "label", "url", "link", "source_url", "publisher", "source", "date"].includes(key)));
+    return <article className="source-item" key={index}><span className="source-number">{String(index + 1).padStart(2, "0")}</span><div className="source-copy"><strong>{item.title || item.name || item.label || href || `Source ${index + 1}`}</strong>{(item.publisher || item.source || item.date) && <span>{[item.publisher, item.source, item.date].filter(Boolean).join(" · ")}</span>}{Object.keys(remaining).length > 0 && <ReportValue value={remaining} />}{href && <a className="source-url" href={href} target="_blank" rel="noreferrer">{href}<ArrowUpRight size={14} /></a>}</div></article>;
   })}</div></section>;
 }
 

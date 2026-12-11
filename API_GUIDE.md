@@ -278,6 +278,16 @@ The response fields are:
 | `report` | Structured report when available, otherwise `null` |
 | `errors` | Non-fatal workflow warnings; may include `"One or more research tasks failed."` |
 
+If the query names one or more localities, the workflow searches for
+residential evidence that places each locality in the requested city before
+price validation and research. If a locality cannot be verified, the session
+asks the user to correct it or say they have no locality preference. If no
+locality is specified, the workflow discovers and researches candidates in the
+requested city, then returns the five highest-scoring localities. The existing
+score requires research evidence, so candidates are researched before the
+final top five are selected. A new query without a locality does not reuse an
+older saved locality.
+
 Preference data can include `budget_inr`, `preferred_cities`,
 `preferred_localities`, `property_type`, `investment_horizon_years`, and
 `risk_tolerance`. Property types are `apartment`, `independent_house`, `plot`,
@@ -355,7 +365,17 @@ shown by the API model.
 The report is structured JSON and may contain `locality`, `city`,
 `executive_summary`, `findings`, `risks`, `recommendations`, `sources`,
 `locality_rankings`, `budget_compatibility`, `evidence_quality`, and
-`due_diligence_checklist`, among other fields. Some report fields include
+`due_diligence_checklist`, as well as `quick_summary`, `locality_overview`,
+`budget_assessments`, `infrastructure_projects`, `advantages`,
+`disadvantages`, and `investment_potential`. Claims in these narrative
+sections include evidence IDs; unsupported claims are omitted by the report
+validator. Budget assessments are recalculated using source-linked asking
+prices for the selected property type, so apartment and independent-house
+evidence are not mixed. Missing or conflicting evidence is reported as a gap
+or unknown status, not as a verified conclusion.
+
+The report remains a JSON API response. The Streamlit report page separately
+offers a PDF download; there is no PDF API endpoint. Some report fields include
 their own status/verdict values; use the OpenAPI schema for the complete
 field-level contract.
 
@@ -394,11 +414,10 @@ Requires a bearer token. Returns the caller's saved preferences:
 Preferences may not exist until the research workflow has collected and saved
 them; in that case the endpoint returns `404`.
 
-### `POST /api/v1/preferences/me` and `PUT /api/v1/preferences/me`
+### `POST /api/v1/preferences/me`
 
-Both routes require a bearer token. `POST` creates the caller's preferences;
-`PUT` replaces the caller's current preferences. Send the preference object
-directly as the JSON request body (do not wrap it in a `preferences` property):
+Requires a bearer token. Creates the caller's saved preferences when none
+exist. The request body is a complete preference object:
 
 ```json
 {
@@ -411,14 +430,17 @@ directly as the JSON request body (do not wrap it in a `preferences` property):
 }
 ```
 
-Use an empty `preferred_localities` array when the user has no preferred
-locality and wants the research workflow to suggest options. The frontend
-requires the user to explicitly choose between entering a preferred locality
-and requesting suggestions. `property_type` accepts `apartment`,
-`independent_house`, `plot`, or `commercial`; `risk_tolerance` accepts `low`,
-`medium`, or `high`. The city and state used to constrain a research prompt are
-also collected from the user; only the city is represented in
-`preferred_cities`.
+Returns `201 Created` with the saved preferences. If preferences already
+exist, returns `409 Conflict`; use `PUT` to replace them.
+
+### `PUT /api/v1/preferences/me`
+
+Requires a bearer token. Replaces the caller's saved preference profile. Send
+the complete preference object shown above; omitted optional fields use their
+schema defaults, so `preferred_localities` defaults to an empty list and
+`risk_tolerance` defaults to `medium`. This is useful for updating preferences
+after a research session. It affects saved preferences used by future research;
+it does not rerun or alter an already completed report.
 
 ### `GET /api/v1/preferences/{user_id}`
 
@@ -482,13 +504,11 @@ The backend reads `CORS_ORIGINS` as a comma-separated list of exact frontend
 origins (scheme and host, no path), for example:
 
 ```text
-CORS_ORIGINS=https://<your-frontend-domain>,http://localhost:5173,http://localhost:4173
+CORS_ORIGINS=https://<your-frontend-domain>,http://localhost:3000
 ```
 
-Add your deployed frontend origin and local frontend origins to the Render
-backend's environment variables. For Vite, the development server normally uses
-`http://localhost:5173`; the production preview server uses
-`http://localhost:4173`. CORS is not an API URL setting:
+Add your friend's deployed frontend origin and any local development origins to
+the Render backend's environment variables. CORS is not an API URL setting:
 the frontend calls the Render backend URL, while the backend allowlists the
 frontend's origin. The backend also requires `GROQ_API_KEY`, `TAVILY_API_KEY`,
 `LLM_MODEL`, `DATABASE_URL`, and a `JWT_SECRET_KEY` of at least 32 bytes to
@@ -499,19 +519,14 @@ start.
 1. Register or log in; store the access token using the frontend's chosen
    secure client-side approach.
 2. Attach `Authorization: Bearer <token>` to all protected API requests.
-3. Before generating research, get the current preferences. Replace them with
-   `PUT /api/v1/preferences/me`, or create them with `POST` if the GET returns
-   `404`. Send the current brief's six preference fields directly as JSON;
-   send `preferred_localities: []` when the user requests locality suggestions
-   so an earlier preferred locality is not reused.
-4. Create a research session and retain its returned `thread_id`.
-5. Call the session's `/generate` endpoint with the user's natural-language
+3. Create a research session and retain its returned `thread_id`.
+4. Call the session's `/generate` endpoint with the user's natural-language
    investment query.
-6. If the response status is `needs_clarification`, collect an answer and call
+5. If the response status is `needs_clarification`, collect an answer and call
    `/resume`; repeat if another clarification is requested.
-7. Render the `report`, `locality_rankings`, preferences, and any `errors`
+6. Render the `report`, `locality_rankings`, preferences, and any `errors`
    returned. For session history/reload, use the list and detail endpoints.
-8. On logout, call `/logout` if desired and always remove the token locally.
+7. On logout, call `/logout` if desired and always remove the token locally.
 
 The interactive `/docs` page and `/openapi.json` on the deployed service are
 the source of truth if a response schema changes.
